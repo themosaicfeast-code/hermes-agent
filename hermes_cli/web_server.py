@@ -44,6 +44,8 @@ from hermes_cli.config import (
     check_config_version,
     redact_key,
 )
+from hermes_cli.ai_decision_models import TradeDecisionRequest, TradeDecisionResponse
+from hermes_cli.ai_decision_service import generate_trade_decision
 from gateway.status import get_running_pid, read_runtime_status
 
 try:
@@ -790,6 +792,12 @@ async def reveal_env_var(body: EnvVarReveal, request: Request):
 
     _log.info("env/reveal: %s", body.key)
     return {"key": body.key, "value": value}
+
+
+@app.post("/api/ai/trade-decision", response_model=TradeDecisionResponse)
+async def trade_decision_endpoint(body: TradeDecisionRequest):
+    """Return a structured AI trade decision for tradingbot consumers."""
+    return await generate_trade_decision(body)
 
 
 # ---------------------------------------------------------------------------

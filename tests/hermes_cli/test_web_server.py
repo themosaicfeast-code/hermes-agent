@@ -1176,3 +1176,105 @@ class TestStatusRemoteGateway:
         assert data["gateway_running"] is True
         assert data["gateway_pid"] is None
         assert data["gateway_state"] == "running"
+
+
+class TestTradeDecisionEndpoint:
+    """Tests for the structured AI trade-decision endpoint."""
+
+    @pytest.fixture(autouse=True)
+    def _setup_test_client(self):
+        try:
+            from starlette.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi/starlette not installed")
+
+        from hermes_cli.web_server import app, _SESSION_TOKEN
+        self.client = TestClient(app)
+        self.client.headers["Authorization"] = f"Bearer {_SESSION_TOKEN}"
+
+    def test_auth_rejection(self):
+        from starlette.testclient import TestClient
+        from hermes_cli.web_server import app
+
+        unauth_client = TestClient(app)
+        resp = unauth_client.post(
+            "/api/ai/trade-decision",
+            json={"symbol": "AAPL", "market_snapshot": {"price": 100}},
+        )
+        assert resp.status_code == 401
+
+    def test_valid_request_returns_structured_decision(self, monkeypatch):
+        import hermes_cli.ai_decision_service as svc
+
+        async def _fake_invoke(body):
+            assert body.symbol == "AAPL"
+            return (
+                json.dumps(
+                    {
+                        "request_id": "req-123",
+                        "decision": "BUY",
+                        "stance": "BULLISH",
+                        "confidence": 0.91,
+                        "summary": "Momentum remains positive.",
+                        "rationale": ["Price is above support", "Risk remains controlled"],
+                        "risk_flags": ["elevated_volatility"],
+                        "model_name": "mock-model",
+                    }
+                ),
+                "mock-model",
+            )
+
+        monkeypatch.setattr(svc, "_invoke_trade_decision_model", _fake_invoke)
+
+        resp = self.client.post(
+            "/api/ai/trade-decision",
+            json={
+                "request_id": "req-123",
+                "symbol": "AAPL",
+                "timeframe": "1h",
+                "market_snapshot": {"price": 187.12, "trend": "up"},
+                "portfolio_state": {"cash": 10000, "position_size": 5},
+                "risk_profile": {"max_drawdown_pct": 2.0},
+                "allowed_actions": ["BUY", "SELL", "WAIT"],
+                "notes": "demo request",
+            },
+        )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["request_id"] == "req-123"
+        assert data["decision"] == "BUY"
+        assert data["stance"] == "BULLISH"
+        assert data["confidence"] == 0.91
+        assert data["fallback_used"] is False
+        assert data["model_name"] == "mock-model"
+        assert data["summary"]
+        assert data["rationale"] == ["Price is above support", "Risk remains controlled"]
+
+    def test_invalid_model_output_falls_back_safe(self, monkeypatch):
+        import hermes_cli.ai_decision_service as svc
+
+        async def _fake_invoke(body):
+            return ("not valid json", "broken-model")
+
+        monkeypatch.setattr(svc, "_invoke_trade_decision_model", _fake_invoke)
+
+        resp = self.client.post(
+            "/api/ai/trade-decision",
+            json={
+                "request_id": "req-456",
+                "symbol": "TSLA",
+                "market_snapshot": {"price": 220.5},
+            },
+        )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["request_id"] == "req-456"
+        assert data["decision"] == "WAIT"
+        assert data["stance"] == "NEUTRAL"
+        assert data["confidence"] == 0.0
+        assert data["fallback_used"] is True
+        assert data["model_name"] == "broken-model"
+        assert data["fallback_reason"]
+        assert "json" in data["fallback_reason"].lower()
